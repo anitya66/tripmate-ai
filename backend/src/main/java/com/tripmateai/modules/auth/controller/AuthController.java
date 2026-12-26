@@ -2,6 +2,8 @@
 package com.tripmateai.modules.auth.controller;
 
 import com.tripmateai.common.response.ApiResponse;
+import com.tripmateai.modules.auth.dto.AuthResponse;
+import com.tripmateai.modules.auth.dto.LoginRequest;
 import com.tripmateai.modules.auth.dto.RegisterRequest;
 import com.tripmateai.modules.auth.service.AuthService;
 import com.tripmateai.modules.user.dto.UserResponse;
@@ -33,4 +35,19 @@ public class AuthController {
                         response
                 ));
     }
+
+    @PostMapping("/login")
+    public ResponseEntity<ApiResponse<AuthResponse>> login(
+        @Valid @RequestBody LoginRequest request) {
+
+    AuthResponse response = authService.login(request);
+
+    return ResponseEntity.ok(
+            new ApiResponse<>(
+                    true,
+                    "Login successful",
+                    response
+            )
+    );
+}
 }
