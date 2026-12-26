@@ -37,4 +37,19 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(response);
     }
+
+
+@ExceptionHandler(IllegalArgumentException.class)
+public ResponseEntity<ApiResponse<Void>> handleIllegalArgument(
+        IllegalArgumentException exception) {
+
+    return ResponseEntity.badRequest().body(
+            new ApiResponse<>(
+                    false,
+                    exception.getMessage(),
+                    null
+            )
+    );
+}
+
 }
