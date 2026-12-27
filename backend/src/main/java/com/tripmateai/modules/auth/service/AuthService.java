@@ -1,8 +1,11 @@
 
 package com.tripmateai.modules.auth.service;
 
+import com.tripmateai.common.exception.ResourceNotFoundException;
 import com.tripmateai.modules.auth.dto.AuthResponse;
 import com.tripmateai.modules.auth.dto.LoginRequest;
+import com.tripmateai.modules.auth.dto.RefreshTokenRequest;
+import com.tripmateai.modules.auth.dto.RefreshTokenRotation;
 import com.tripmateai.modules.auth.dto.RegisterRequest;
 import com.tripmateai.modules.auth.dto.RegistrationResponse;
 import com.tripmateai.modules.auth.dto.VerifyEmailRequest;
@@ -44,6 +47,7 @@ public class AuthService {
     private final JwtService jwtService;
     private final OtpService otpService;
     private final PasswordResetTokenRepository passwordResetTokenRepository;
+    private final RefreshTokenService refreshTokenService;
 
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
@@ -56,7 +60,8 @@ public class AuthService {
             AuthenticationManager authenticationManager,
             JwtService jwtService,
             OtpService otpService,
-            PasswordResetTokenRepository passwordResetTokenRepository) {
+            PasswordResetTokenRepository passwordResetTokenRepository,
+            RefreshTokenService refreshTokenService) {
 
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
@@ -64,6 +69,7 @@ public class AuthService {
         this.jwtService = jwtService;
         this.otpService = otpService;
         this.passwordResetTokenRepository = passwordResetTokenRepository;
+        this.refreshTokenService = refreshTokenService;
     }
 
     // REGISTER USER AND SEND EMAIL VERIFICATION OTP
@@ -102,9 +108,13 @@ public class AuthService {
         );
     }
 
-    // LOGIN USER AND GENERATE JWT
-    @Transactional(readOnly = true)
-    public AuthResponse login(LoginRequest request) {
+    // LOGIN USER AND GENERATE ACCESS + REFRESH TOKENS
+    @Transactional
+    public AuthResponse login(
+            LoginRequest request,
+            String deviceInfo,
+            String ipAddress
+    ) {
 
         authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(
@@ -125,21 +135,30 @@ public class AuthService {
                         .authorities("ROLE_USER")
                         .build();
 
-        String token = jwtService.generateToken(userDetails);
+        String accessToken = jwtService.generateToken(userDetails);
 
-        UserResponse userResponse = toUserResponse(user);
+        String refreshToken = refreshTokenService.createRefreshToken(
+                user.getId(),
+                deviceInfo,
+                ipAddress
+        );
 
         return new AuthResponse(
-                token,
+                accessToken,
+                refreshToken,
                 "Bearer",
                 jwtService.getExpiration(),
-                userResponse
+                toUserResponse(user)
         );
     }
 
-    // VERIFY EMAIL OTP AND GENERATE JWT
+    // VERIFY EMAIL OTP AND GENERATE ACCESS + REFRESH TOKENS
     @Transactional(noRollbackFor = IllegalArgumentException.class)
-    public AuthResponse verifyEmail(VerifyEmailRequest request) {
+    public AuthResponse verifyEmail(
+            VerifyEmailRequest request,
+            String deviceInfo,
+            String ipAddress
+    ) {
 
         otpService.verifyOtp(
                 request.email(),
@@ -168,10 +187,17 @@ public class AuthService {
                         .authorities("ROLE_USER")
                         .build();
 
-        String token = jwtService.generateToken(userDetails);
+        String accessToken = jwtService.generateToken(userDetails);
+
+        String refreshToken = refreshTokenService.createRefreshToken(
+                user.getId(),
+                deviceInfo,
+                ipAddress
+        );
 
         return new AuthResponse(
-                token,
+                accessToken,
+                refreshToken,
                 "Bearer",
                 jwtService.getExpiration(),
                 toUserResponse(user)
@@ -301,6 +327,9 @@ public class AuthService {
         resetToken.setUsed(true);
         passwordResetTokenRepository.save(resetToken);
 
+        // Revoke all refresh sessions after password reset.
+        refreshTokenService.revokeAllUserSessions(user.getId());
+
         return "Password has been reset successfully.";
     }
 
@@ -336,4 +365,37 @@ public class AuthService {
                 user.getUpdatedAt()
         );
     }
+
+    @Transactional
+public AuthResponse refreshAccessToken(
+        RefreshTokenRequest request
+) {
+    RefreshTokenRotation rotation =
+            refreshTokenService.rotateRefreshToken(request.refreshToken());
+
+    User user = userRepository.findById(rotation.userId())
+            .orElseThrow(() ->
+                    new ResourceNotFoundException("User not found")
+            );
+
+    if (!user.isEmailVerified()) {
+        throw new IllegalArgumentException("Email is not verified");
+    }
+
+    UserDetails userDetails = org.springframework.security.core.userdetails.User
+            .withUsername(user.getEmail())
+            .password(user.getPasswordHash())
+            .authorities("ROLE_USER")
+            .build();
+
+    String newAccessToken = jwtService.generateToken(userDetails);
+
+    return new AuthResponse(
+            newAccessToken,
+            rotation.refreshToken(),
+            "Bearer",
+            900,
+            toUserResponse(user)
+    );
+}
 }
