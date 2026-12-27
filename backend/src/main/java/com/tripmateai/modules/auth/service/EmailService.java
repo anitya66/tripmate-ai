@@ -1,5 +1,7 @@
+
 package com.tripmateai.modules.auth.service;
 
+import com.tripmateai.modules.auth.entity.OtpPurpose;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import lombok.RequiredArgsConstructor;
@@ -18,7 +20,11 @@ public class EmailService {
     @Value("${spring.mail.username}")
     private String senderEmail;
 
-    public void sendOtpEmail(String recipientEmail, String otp) {
+    public void sendOtpEmail(
+            String recipientEmail,
+            String otp,
+            OtpPurpose purpose
+    ) {
         try {
             MimeMessage message = mailSender.createMimeMessage();
 
@@ -27,22 +33,30 @@ public class EmailService {
 
             helper.setFrom(senderEmail);
             helper.setTo(recipientEmail);
-            helper.setSubject("TripMate AI - Email Verification OTP");
+
+            boolean passwordReset =
+                    purpose == OtpPurpose.PASSWORD_RESET;
+
+            String subject = passwordReset
+                    ? "TripMate AI - Password Reset OTP"
+                    : "TripMate AI - Email Verification OTP";
+
+            String heading = passwordReset
+                    ? "Reset your TripMate AI password"
+                    : "Welcome to TripMate AI!";
+
+            String description = passwordReset
+                    ? "Use the code below to verify your password reset request."
+                    : "Use the code below to verify your email address.";
 
             String htmlContent = """
                     <div style="font-family: Arial, sans-serif;
                                 max-width: 500px; margin: auto;
                                 padding: 25px; color: #333;">
 
-                        <h2 style="color: #2563eb;">
-                            Welcome to TripMate AI!
-                        </h2>
+                        <h2 style="color: #2563eb;">%s</h2>
 
-                        <p>
-                            Thank you for registering with TripMate AI.
-                            Use the verification code below to verify
-                            your email address.
-                        </p>
+                        <p>%s</p>
 
                         <div style="background: #eff6ff;
                                     padding: 20px;
@@ -52,34 +66,28 @@ public class EmailService {
 
                             <h1 style="letter-spacing: 10px;
                                        color: #2563eb;
-                                       margin: 0;">
-                                %s
-                            </h1>
+                                       margin: 0;">%s</h1>
                         </div>
 
-                        <p>
-                            This OTP is valid for <strong>5 minutes</strong>.
-                        </p>
+                        <p>This OTP is valid for <strong>5 minutes</strong>.</p>
 
-                        <p>
-                            Do not share this code with anyone.
-                            If you did not request this code,
-                            you can safely ignore this email.
-                        </p>
+                        <p>Do not share this code with anyone.
+                           If you did not request this code,
+                           you can safely ignore this email.</p>
 
                         <br/>
-
                         <strong>Team TripMate AI</strong>
                     </div>
-                    """.formatted(otp);
+                    """.formatted(heading, description, otp);
 
+            helper.setSubject(subject);
             helper.setText(htmlContent, true);
 
             mailSender.send(message);
 
         } catch (MessagingException | MailException exception) {
             throw new RuntimeException(
-                    "Unable to send verification email.",
+                    "Unable to send OTP email.",
                     exception
             );
         }

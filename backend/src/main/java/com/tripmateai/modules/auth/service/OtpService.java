@@ -56,7 +56,7 @@ public class OtpService {
 
         emailOtpRepository.save(emailOtp);
 
-        emailService.sendOtpEmail(email, otp);
+        emailService.sendOtpEmail(email, otp, purpose);
     }
 
     // Verify OTP

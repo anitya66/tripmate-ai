@@ -3,11 +3,14 @@ package com.tripmateai.modules.auth.controller;
 
 import com.tripmateai.common.response.ApiResponse;
 import com.tripmateai.modules.auth.dto.AuthResponse;
+import com.tripmateai.modules.auth.dto.ForgotPasswordRequest;
 import com.tripmateai.modules.auth.dto.LoginRequest;
 import com.tripmateai.modules.auth.dto.RegisterRequest;
 import com.tripmateai.modules.auth.dto.RegistrationResponse;
 import com.tripmateai.modules.auth.dto.ResendOtpRequest;
+import com.tripmateai.modules.auth.dto.ResetPasswordRequest;
 import com.tripmateai.modules.auth.dto.VerifyEmailRequest;
+import com.tripmateai.modules.auth.dto.VerifyResetOtpRequest;
 import com.tripmateai.modules.auth.service.AuthService;
 import com.tripmateai.modules.user.dto.UserResponse;
 import jakarta.validation.Valid;
@@ -79,5 +82,51 @@ public ApiResponse<String> resendOtp(
             message
     );
 }
+
+
+// FORGOT PASSWORD - SEND OTP
+@PostMapping("/forgot-password")
+public ApiResponse<String> forgotPassword(
+        @Valid @RequestBody ForgotPasswordRequest request
+) {
+    String message = authService.forgotPassword(request);
+
+    return new ApiResponse<>(
+            true,
+            message,
+            null
+    );
+}
+
+
+// VERIFY PASSWORD RESET OTP
+@PostMapping("/verify-reset-otp")
+public ApiResponse<String> verifyResetOtp(
+        @Valid @RequestBody VerifyResetOtpRequest request
+) {
+    String resetToken = authService.verifyResetOtp(request);
+
+    return new ApiResponse<>(
+            true,
+            "OTP verified successfully. Use the reset token to set your new password.",
+            resetToken
+    );
+}
+
+
+// RESET PASSWORD
+@PostMapping("/reset-password")
+public ApiResponse<String> resetPassword(
+        @Valid @RequestBody ResetPasswordRequest request
+) {
+    String message = authService.resetPassword(request);
+
+    return new ApiResponse<>(
+            true,
+            message,
+            null
+    );
+}
+
 
 }

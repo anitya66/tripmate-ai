@@ -6,18 +6,34 @@ import com.tripmateai.modules.auth.dto.LoginRequest;
 import com.tripmateai.modules.auth.dto.RegisterRequest;
 import com.tripmateai.modules.auth.dto.RegistrationResponse;
 import com.tripmateai.modules.auth.dto.VerifyEmailRequest;
+import com.tripmateai.modules.auth.dto.ForgotPasswordRequest;
+import com.tripmateai.modules.auth.dto.VerifyResetOtpRequest;
+import com.tripmateai.modules.auth.dto.ResetPasswordRequest;
+
 import com.tripmateai.modules.auth.entity.OtpPurpose;
+import com.tripmateai.modules.auth.entity.PasswordResetToken;
+
+import com.tripmateai.modules.auth.repository.PasswordResetTokenRepository;
 import com.tripmateai.modules.auth.security.JwtService;
+
 import com.tripmateai.modules.user.dto.UserResponse;
 import com.tripmateai.modules.user.entity.User;
 import com.tripmateai.modules.user.repository.UserRepository;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.util.Base64;
+import java.util.HexFormat;
 
 @Service
 public class AuthService {
@@ -27,19 +43,27 @@ public class AuthService {
     private final AuthenticationManager authenticationManager;
     private final JwtService jwtService;
     private final OtpService otpService;
+    private final PasswordResetTokenRepository passwordResetTokenRepository;
+
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
+    @Value("${app.password-reset.token-expiration-minutes}")
+    private long resetTokenExpirationMinutes;
 
     public AuthService(
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
             AuthenticationManager authenticationManager,
             JwtService jwtService,
-            OtpService otpService) {
+            OtpService otpService,
+            PasswordResetTokenRepository passwordResetTokenRepository) {
 
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.authenticationManager = authenticationManager;
         this.jwtService = jwtService;
         this.otpService = otpService;
+        this.passwordResetTokenRepository = passwordResetTokenRepository;
     }
 
     // REGISTER USER AND SEND EMAIL VERIFICATION OTP
@@ -62,12 +86,10 @@ public class AuthService {
                 passwordEncoder.encode(request.password())
         );
 
-        // User must verify email before login.
         user.setEmailVerified(false);
 
         User savedUser = userRepository.save(user);
 
-        // Generate and send email verification OTP.
         otpService.generateAndSendOtp(
                 savedUser.getEmail(),
                 OtpPurpose.EMAIL_VERIFICATION
@@ -105,14 +127,7 @@ public class AuthService {
 
         String token = jwtService.generateToken(userDetails);
 
-        UserResponse userResponse = new UserResponse(
-                user.getId(),
-                user.getFirstName(),
-                user.getLastName(),
-                user.getEmail(),
-                user.getCreatedAt(),
-                user.getUpdatedAt()
-        );
+        UserResponse userResponse = toUserResponse(user);
 
         return new AuthResponse(
                 token,
@@ -122,82 +137,203 @@ public class AuthService {
         );
     }
 
+    // VERIFY EMAIL OTP AND GENERATE JWT
+    @Transactional(noRollbackFor = IllegalArgumentException.class)
+    public AuthResponse verifyEmail(VerifyEmailRequest request) {
 
-@Transactional(noRollbackFor = IllegalArgumentException.class)
-public AuthResponse verifyEmail(VerifyEmailRequest request) {
+        otpService.verifyOtp(
+                request.email(),
+                request.otp(),
+                OtpPurpose.EMAIL_VERIFICATION
+        );
 
-    // Verify the registration OTP.
-    otpService.verifyOtp(
-            request.email(),
-            request.otp(),
-            OtpPurpose.EMAIL_VERIFICATION
-    );
+        User user = userRepository.findByEmail(request.email())
+                .orElseThrow(() ->
+                        new IllegalArgumentException("User not found.")
+                );
 
-    // Find the registered user.
-    User user = userRepository.findByEmail(request.email())
-            .orElseThrow(() ->
-                    new IllegalArgumentException(
-                            "User not found."
-                    )
+        if (user.isEmailVerified()) {
+            throw new IllegalArgumentException(
+                    "Email is already verified."
             );
+        }
 
-    if (user.isEmailVerified()) {
-        throw new IllegalArgumentException(
-                "Email is already verified."
+        user.setEmailVerified(true);
+        userRepository.save(user);
+
+        UserDetails userDetails =
+                org.springframework.security.core.userdetails.User
+                        .withUsername(user.getEmail())
+                        .password(user.getPasswordHash())
+                        .authorities("ROLE_USER")
+                        .build();
+
+        String token = jwtService.generateToken(userDetails);
+
+        return new AuthResponse(
+                token,
+                "Bearer",
+                jwtService.getExpiration(),
+                toUserResponse(user)
         );
     }
 
-    // Activate the user's account.
-    user.setEmailVerified(true);
-    userRepository.save(user);
+    // RESEND EMAIL VERIFICATION OTP
+    @Transactional
+    public String resendVerificationOtp(String email) {
 
-    // Generate JWT after successful verification.
-    UserDetails userDetails =
-            org.springframework.security.core.userdetails.User
-                    .withUsername(user.getEmail())
-                    .password(user.getPasswordHash())
-                    .authorities("ROLE_USER")
-                    .build();
+        User user = userRepository.findByEmail(email)
+                .orElseThrow(() ->
+                        new IllegalArgumentException("User not found.")
+                );
 
-    String token = jwtService.generateToken(userDetails);
-
-    UserResponse userResponse = new UserResponse(
-            user.getId(),
-            user.getFirstName(),
-            user.getLastName(),
-            user.getEmail(),
-            user.getCreatedAt(),
-            user.getUpdatedAt()
-    );
-
-    return new AuthResponse(
-            token,
-            "Bearer",
-            jwtService.getExpiration(),
-            userResponse
-    );
-}
-
-@Transactional
-public String resendVerificationOtp(String email) {
-
-    User user = userRepository.findByEmail(email)
-            .orElseThrow(() ->
-                    new IllegalArgumentException("User not found.")
+        if (user.isEmailVerified()) {
+            throw new IllegalArgumentException(
+                    "Email is already verified."
             );
+        }
 
-    if (user.isEmailVerified()) {
-        throw new IllegalArgumentException(
-                "Email is already verified."
+        otpService.resendOtp(
+                email,
+                OtpPurpose.EMAIL_VERIFICATION
         );
+
+        return "A new verification OTP has been sent to your email.";
     }
 
-    otpService.resendOtp(
-            email,
-            OtpPurpose.EMAIL_VERIFICATION
-    );
+    // FORGOT PASSWORD - SEND OTP
+    @Transactional
+    public String forgotPassword(ForgotPasswordRequest request) {
 
-    return "A new verification OTP has been sent to your email.";
-}
+        userRepository.findByEmail(request.email())
+                .filter(User::isEmailVerified)
+                .ifPresent(user ->
+                        otpService.generateAndSendOtp(
+                                user.getEmail(),
+                                OtpPurpose.PASSWORD_RESET
+                        )
+                );
 
+        return "If a verified account exists for this email, a password reset OTP has been sent.";
+    }
+
+    // VERIFY PASSWORD RESET OTP
+    @Transactional(noRollbackFor = IllegalArgumentException.class)
+    public String verifyResetOtp(VerifyResetOtpRequest request) {
+
+        User user = userRepository.findByEmail(request.email())
+                .filter(User::isEmailVerified)
+                .orElseThrow(() ->
+                        new IllegalArgumentException(
+                                "Invalid or expired OTP."
+                        )
+                );
+
+        otpService.verifyOtp(
+                user.getEmail(),
+                request.otp(),
+                OtpPurpose.PASSWORD_RESET
+        );
+
+        byte[] randomBytes = new byte[32];
+        SECURE_RANDOM.nextBytes(randomBytes);
+
+        String rawToken = Base64.getUrlEncoder()
+                .withoutPadding()
+                .encodeToString(randomBytes);
+
+        String tokenHash = hashResetToken(rawToken);
+
+        passwordResetTokenRepository.deleteByEmail(user.getEmail());
+
+        PasswordResetToken resetToken = new PasswordResetToken();
+
+        resetToken.setEmail(user.getEmail());
+        resetToken.setTokenHash(tokenHash);
+        resetToken.setExpiresAt(
+                LocalDateTime.now().plusMinutes(
+                        resetTokenExpirationMinutes
+                )
+        );
+        resetToken.setUsed(false);
+
+        passwordResetTokenRepository.save(resetToken);
+
+        return rawToken;
+    }
+
+    // RESET PASSWORD
+    @Transactional(noRollbackFor = IllegalArgumentException.class)
+    public String resetPassword(ResetPasswordRequest request) {
+
+        String tokenHash = hashResetToken(request.resetToken());
+
+        PasswordResetToken resetToken =
+                passwordResetTokenRepository
+                        .findByTokenHashAndUsedFalse(tokenHash)
+                        .orElseThrow(() ->
+                                new IllegalArgumentException(
+                                        "Invalid or expired reset token."
+                                )
+                        );
+
+        if (!LocalDateTime.now().isBefore(resetToken.getExpiresAt())) {
+
+            resetToken.setUsed(true);
+            passwordResetTokenRepository.save(resetToken);
+
+            throw new IllegalArgumentException(
+                    "Reset token has expired. Please start again."
+            );
+        }
+
+        User user = userRepository.findByEmail(resetToken.getEmail())
+                .orElseThrow(() ->
+                        new IllegalArgumentException("User not found.")
+                );
+
+        user.setPasswordHash(
+                passwordEncoder.encode(request.newPassword())
+        );
+
+        userRepository.save(user);
+
+        resetToken.setUsed(true);
+        passwordResetTokenRepository.save(resetToken);
+
+        return "Password has been reset successfully.";
+    }
+
+    // SHA-256 HASH FOR RESET TOKEN LOOKUP
+    private String hashResetToken(String token) {
+
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+
+            byte[] hash = digest.digest(
+                    token.getBytes(StandardCharsets.UTF_8)
+            );
+
+            return HexFormat.of().formatHex(hash);
+
+        } catch (Exception exception) {
+            throw new IllegalStateException(
+                    "Unable to process reset token.",
+                    exception
+            );
+        }
+    }
+
+    // CONVERT USER ENTITY TO RESPONSE DTO
+    private UserResponse toUserResponse(User user) {
+
+        return new UserResponse(
+                user.getId(),
+                user.getFirstName(),
+                user.getLastName(),
+                user.getEmail(),
+                user.getCreatedAt(),
+                user.getUpdatedAt()
+        );
+    }
 }
