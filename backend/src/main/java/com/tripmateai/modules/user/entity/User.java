@@ -57,4 +57,7 @@ public class User {
     protected void onUpdate() {
         updatedAt = LocalDateTime.now();
     }
+
+    @Column(name = "email_verified", nullable = false)
+    private boolean emailVerified = false;
 }

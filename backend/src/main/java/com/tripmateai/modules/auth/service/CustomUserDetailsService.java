@@ -25,9 +25,10 @@ public class CustomUserDetailsService implements UserDetailsService {
                 );
 
         return org.springframework.security.core.userdetails.User
-                .withUsername(user.getEmail())
-                .password(user.getPasswordHash())
-                .authorities("ROLE_USER")
-                .build();
+        .withUsername(user.getEmail())
+        .password(user.getPasswordHash())
+        .authorities("ROLE_USER")
+        .disabled(!user.isEmailVerified())
+        .build();
     }
 }
