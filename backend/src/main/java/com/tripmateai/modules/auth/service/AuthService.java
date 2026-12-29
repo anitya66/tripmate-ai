@@ -1,17 +1,19 @@
-
 package com.tripmateai.modules.auth.service;
 
 import com.tripmateai.common.exception.ResourceNotFoundException;
+
 import com.tripmateai.modules.auth.dto.AuthResponse;
+import com.tripmateai.modules.auth.dto.ForgotPasswordRequest;
 import com.tripmateai.modules.auth.dto.LoginRequest;
 import com.tripmateai.modules.auth.dto.RefreshTokenRequest;
 import com.tripmateai.modules.auth.dto.RefreshTokenRotation;
 import com.tripmateai.modules.auth.dto.RegisterRequest;
 import com.tripmateai.modules.auth.dto.RegistrationResponse;
-import com.tripmateai.modules.auth.dto.VerifyEmailRequest;
-import com.tripmateai.modules.auth.dto.ForgotPasswordRequest;
-import com.tripmateai.modules.auth.dto.VerifyResetOtpRequest;
+import com.tripmateai.modules.auth.dto.ResendOtpRequest;
 import com.tripmateai.modules.auth.dto.ResetPasswordRequest;
+import com.tripmateai.modules.auth.dto.SessionResponse;
+import com.tripmateai.modules.auth.dto.VerifyEmailRequest;
+import com.tripmateai.modules.auth.dto.VerifyResetOtpRequest;
 
 import com.tripmateai.modules.auth.entity.OtpPurpose;
 import com.tripmateai.modules.auth.entity.PasswordResetToken;
@@ -37,6 +39,7 @@ import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.List;
 
 @Service
 public class AuthService {
@@ -61,8 +64,8 @@ public class AuthService {
             JwtService jwtService,
             OtpService otpService,
             PasswordResetTokenRepository passwordResetTokenRepository,
-            RefreshTokenService refreshTokenService) {
-
+            RefreshTokenService refreshTokenService
+    ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.authenticationManager = authenticationManager;
@@ -78,7 +81,7 @@ public class AuthService {
 
         if (userRepository.existsByEmail(request.email())) {
             throw new IllegalArgumentException(
-                    "Email is already registered"
+                    "Email is already registered."
             );
         }
 
@@ -87,11 +90,9 @@ public class AuthService {
         user.setFirstName(request.firstName());
         user.setLastName(request.lastName());
         user.setEmail(request.email());
-
         user.setPasswordHash(
                 passwordEncoder.encode(request.password())
         );
-
         user.setEmailVerified(false);
 
         User savedUser = userRepository.save(user);
@@ -125,15 +126,14 @@ public class AuthService {
 
         User user = userRepository.findByEmail(request.email())
                 .orElseThrow(() ->
-                        new IllegalArgumentException("Invalid credentials")
+                        new IllegalArgumentException("Invalid credentials.")
                 );
 
-        UserDetails userDetails =
-                org.springframework.security.core.userdetails.User
-                        .withUsername(user.getEmail())
-                        .password(user.getPasswordHash())
-                        .authorities("ROLE_USER")
-                        .build();
+        UserDetails userDetails = org.springframework.security.core.userdetails.User
+                .withUsername(user.getEmail())
+                .password(user.getPasswordHash())
+                .authorities("ROLE_USER")
+                .build();
 
         String accessToken = jwtService.generateToken(userDetails);
 
@@ -180,12 +180,11 @@ public class AuthService {
         user.setEmailVerified(true);
         userRepository.save(user);
 
-        UserDetails userDetails =
-                org.springframework.security.core.userdetails.User
-                        .withUsername(user.getEmail())
-                        .password(user.getPasswordHash())
-                        .authorities("ROLE_USER")
-                        .build();
+        UserDetails userDetails = org.springframework.security.core.userdetails.User
+                .withUsername(user.getEmail())
+                .password(user.getPasswordHash())
+                .authorities("ROLE_USER")
+                .build();
 
         String accessToken = jwtService.generateToken(userDetails);
 
@@ -294,14 +293,13 @@ public class AuthService {
 
         String tokenHash = hashResetToken(request.resetToken());
 
-        PasswordResetToken resetToken =
-                passwordResetTokenRepository
-                        .findByTokenHashAndUsedFalse(tokenHash)
-                        .orElseThrow(() ->
-                                new IllegalArgumentException(
-                                        "Invalid or expired reset token."
-                                )
-                        );
+        PasswordResetToken resetToken = passwordResetTokenRepository
+                .findByTokenHashAndUsedFalse(tokenHash)
+                .orElseThrow(() ->
+                        new IllegalArgumentException(
+                                "Invalid or expired reset token."
+                        )
+                );
 
         if (!LocalDateTime.now().isBefore(resetToken.getExpiresAt())) {
 
@@ -331,6 +329,86 @@ public class AuthService {
         refreshTokenService.revokeAllUserSessions(user.getId());
 
         return "Password has been reset successfully.";
+    }
+
+    // REFRESH ACCESS TOKEN AND ROTATE REFRESH TOKEN
+    @Transactional
+    public AuthResponse refreshAccessToken(RefreshTokenRequest request) {
+
+        RefreshTokenRotation rotation =
+                refreshTokenService.rotateRefreshToken(
+                        request.refreshToken()
+                );
+
+        User user = userRepository.findById(rotation.userId())
+                .orElseThrow(() ->
+                        new ResourceNotFoundException("User not found.")
+                );
+
+        if (!user.isEmailVerified()) {
+            throw new IllegalArgumentException("Email is not verified.");
+        }
+
+        UserDetails userDetails = org.springframework.security.core.userdetails.User
+                .withUsername(user.getEmail())
+                .password(user.getPasswordHash())
+                .authorities("ROLE_USER")
+                .build();
+
+        String newAccessToken = jwtService.generateToken(userDetails);
+
+        return new AuthResponse(
+                newAccessToken,
+                rotation.refreshToken(),
+                "Bearer",
+                jwtService.getExpiration(),
+                toUserResponse(user)
+        );
+    }
+
+    // LOGOUT CURRENT SESSION
+    @Transactional
+    public void logout(String refreshToken) {
+        refreshTokenService.revokeRefreshToken(refreshToken);
+    }
+
+    // GET ALL ACTIVE SESSIONS
+    @Transactional(readOnly = true)
+    public List<SessionResponse> getActiveSessions(String email) {
+
+        User user = userRepository.findByEmail(email)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException("User not found.")
+                );
+
+        return refreshTokenService.getActiveSessions(user.getId());
+    }
+
+    // REVOKE ONE SESSION
+    @Transactional
+    public void revokeSession(String email, Long sessionId) {
+
+        User user = userRepository.findByEmail(email)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException("User not found.")
+                );
+
+        refreshTokenService.revokeSession(
+                user.getId(),
+                sessionId
+        );
+    }
+
+    // LOGOUT FROM ALL DEVICES
+    @Transactional
+    public void logoutAllDevices(String email) {
+
+        User user = userRepository.findByEmail(email)
+                .orElseThrow(() ->
+                        new ResourceNotFoundException("User not found.")
+                );
+
+        refreshTokenService.revokeAllUserSessions(user.getId());
     }
 
     // SHA-256 HASH FOR RESET TOKEN LOOKUP
@@ -365,37 +443,4 @@ public class AuthService {
                 user.getUpdatedAt()
         );
     }
-
-    @Transactional
-public AuthResponse refreshAccessToken(
-        RefreshTokenRequest request
-) {
-    RefreshTokenRotation rotation =
-            refreshTokenService.rotateRefreshToken(request.refreshToken());
-
-    User user = userRepository.findById(rotation.userId())
-            .orElseThrow(() ->
-                    new ResourceNotFoundException("User not found")
-            );
-
-    if (!user.isEmailVerified()) {
-        throw new IllegalArgumentException("Email is not verified");
-    }
-
-    UserDetails userDetails = org.springframework.security.core.userdetails.User
-            .withUsername(user.getEmail())
-            .password(user.getPasswordHash())
-            .authorities("ROLE_USER")
-            .build();
-
-    String newAccessToken = jwtService.generateToken(userDetails);
-
-    return new AuthResponse(
-            newAccessToken,
-            rotation.refreshToken(),
-            "Bearer",
-            900,
-            toUserResponse(user)
-    );
-}
 }
