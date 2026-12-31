@@ -84,11 +84,18 @@ public class SecurityConfig {
                                 "/api/v1/auth/sessions/**"
                         ).authenticated()
 
-                        // Other authentication endpoints are public.
+                        // Authentication endpoints are public.
                         .requestMatchers(
                                 "/api/v1/auth/**",
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**"
+                        ).permitAll()
+
+                        // Public destination browsing.
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/destinations",
+                                "/api/v1/destinations/**"
                         ).permitAll()
 
                         // Health endpoint is public.
